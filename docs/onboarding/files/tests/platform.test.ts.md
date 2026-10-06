@@ -16,6 +16,12 @@ A good test file tells you what the codebase is afraid of breaking. This one hig
 
 That is a strong clue about the system’s real invariants.
 
+## Running it
+
+`npm test` runs Vitest (`vitest.config.ts`), so it needs `npm install` first because the tests import `zod`, `jose`, `bcryptjs` and Next through the real modules. Each test resets `.data/platform.json` through `replaceData(createEmptyData())` (lines 11-13). That means the suite writes to the real local store file and should not run in parallel with a dev server that uses the same `.data/` directory.
+
+This file has a sibling. `tests/runtime-privacy-alias-delete.test.mjs` covers `lib/server/privacy.ts`, which this file does not test at all. It runs with no install (`node --experimental-vm-modules --test tests/runtime-privacy-alias-delete.test.mjs`) through the VM loader in `tests/helpers/load-typescript.mjs`. See `astraupskill/04-TESTING-AND-DEBUGGING.md`.
+
 ## Key Exports / Main Units
 
 This file exports no runtime units. Its important units are test groups:
@@ -55,7 +61,7 @@ The identify test is especially valuable because it covers behavior spanning sev
 
 ## Things A Junior Dev Should Notice
 
-- Not every important route is tested directly. The codebase is prioritizing domain invariants over route plumbing.
+- No route handler is tested at all, so role levels, zod-to-HTTP error mapping and response shapes have no coverage.
 - The test coverage is meaningful but not exhaustive. Missing tests are still part of the learning surface.
 - The ingest test covers both validation and background processing concepts.
 

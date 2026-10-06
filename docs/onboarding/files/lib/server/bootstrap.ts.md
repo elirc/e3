@@ -43,20 +43,20 @@ This function is a good example of a business workflow rather than a low-level h
 
 ## How It Connects To Other Files
 
-- `app/api/auth/register/route.ts` calls this after user creation.
+- `app/api/auth/register/route.ts` calls this after `createUser` (route lines 19-29). These are two separate `mutateData` calls, so a failure in bootstrap leaves a user with no organization.
 - `app/api/ingest/route.ts` uses `getProjectByToken()` to resolve the public project token.
 - The dashboard later reads data that originated here, especially project info and API tokens.
 
 ## Important Design Choices
 
 - Creating defaults up front reduces the number of “incomplete setup” states in the UI.
-- Generating multiple token scopes at bootstrap time makes later integrations easier.
+- Three scoped API tokens are generated here (lines 39-64), but no route consumes them: `getScopedProjectFromToken` in `rbac.ts` has no callers, and ingest uses `project.token`. The scopes are currently labels only.
 - Recording an audit entry immediately shows that operational traceability matters, even in the MVP.
 
 ## Things A Junior Dev Should Notice
 
 - This file is not about auth, even though it is used during registration. Keep those concerns separate mentally.
-- The default retention policy is part of onboarding, which signals that privacy/compliance is treated as first-class product behavior.
+- The default retention policy (lines 74-81) is created but never read. No code uses `retentionDays`, `redactionAllowlist` or `redactionBlocklist`, and `privacy.ts` hard-codes `email`/`phone`. Do not describe it as an enforced control.
 - `getProjectByToken()` is an architectural boundary: public ingest traffic resolves a project by token, not by user session.
 
 ## Code Review Lens
@@ -65,18 +65,6 @@ This function is a good example of a business workflow rather than a low-level h
 - Are token scopes and role assumptions still correct?
 - Does a change create partially initialized projects?
 - Is there enough auditability for sensitive setup changes?
-
-## Common Change Scenarios
-
-- Adding another default resource for new projects: also inspect dashboard and settings UI expectations.
-- Changing token scope behavior: inspect `lib/server/rbac.ts`, token consumers, and route-level auth patterns.
-- Changing privacy defaults: inspect `lib/server/privacy.ts` and project settings UI.
-
-## Suggested Exercises
-
-- List every record type created during onboarding and explain why it exists.
-- Explain why `getProjectByToken()` belongs here rather than in a route file.
-- Propose one safe way to make onboarding configurable without making the workflow harder to reason about.
 
 ## Observed Facts vs Inference
 

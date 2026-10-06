@@ -51,6 +51,8 @@ This route is intentionally orchestration-focused. Most real logic lives in `lib
 - The route does not manually write to storage. That is handled by domain services.
 - The returned token data is sensitive and product-significant. Changes here affect onboarding UX and integration setup.
 - There is no explicit transaction across user creation and bootstrap. In a larger system, partial-failure behavior would matter more.
+- `schema.parse` (line 18) throws a `ZodError` on bad input. `fail()` in `lib/server/http.ts` maps only `ApiError`, so an invalid email or short password returns **500 `internal_error`**, not 400.
+- The response's `user` (line 35) is the stored record, **including `passwordHash`**.
 
 ## Code Review Lens
 

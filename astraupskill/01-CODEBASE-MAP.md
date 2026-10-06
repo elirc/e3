@@ -1,15 +1,43 @@
-# Map privacy CRUD
+# Map the privacy path
 
-The export and delete routes call lib/server/privacy.ts after requireUser and requireProjectRole. deletePersonData enters mutateData, reads persons and personAliases, scrubs events and eventsRaw, anonymizes the matching person, removes alias mappings, and appends an audit.
+## Call graph
 
-ingest.ts explains why aliases matter: $identify stores aliases and merges identifiers into a person. A delete that considers only the requested value leaves historical alias events identifiable.
+```
+components/settings-panel.tsx:27,34   (fetch export / delete)
+  └─ app/api/privacy/export/route.ts   GET  → requireUser → requireProjectRole("Admin") → exportPersonData
+  └─ app/api/privacy/delete/route.ts   POST → requireUser → requireProjectRole("Admin") → deletePersonData
+        lib/server/auth.ts:146-152      requireUser: JWT cookie → session row → user
+        lib/server/rbac.ts:12-28        requireProjectRole: project → org membership → role rank
+        lib/server/privacy.ts:14-102    deletePersonData inside mutateData
+              lib/server/store.ts:66-84 mutateData: in-process lock → readData → mutator → temp-file + rename
+```
 
-Trace the route-to-service-to-store call graph. The runtime test links directly to privacy.ts, the local loader, and the exact source snapshot.
+The routes own authentication and authorization. `privacy.ts` owns only the data rewrite and assumes its caller already checked the role. The service does not re-check anything. Calling `deletePersonData` from a new route without `requireProjectRole` would therefore be an authorization hole.
 
-Source links: [privacy](../lib/server/privacy.ts), [ingest](../lib/server/ingest.ts), [runtime test](../tests/runtime-privacy-alias-delete.test.mjs), [loader](../tests/helpers/load-typescript.mjs), and [snapshot](snapshots/lib-server-privacy.ts.before). 
+## What `deletePersonData` touches
 
-Map prompt: identify which store collections each mutation touches and why ingest.ts makes personAliases part of the deletion path. 
+| Collection | Lines | Effect |
+|---|---|---|
+| `persons` | privacy.ts:16-19, 69-85 | lookup by `identifiers.includes(distinctId)`, then anonymize + `optedOut: true` |
+| `personAliases` | 20-27, 87-91 | read to expand the identifier set, then remove matching rows |
+| `events` | 29-43 | `distinctId → anon_<event.id>`, `properties.email/phone → undefined` |
+| `eventsRaw` | 45-67 | `distinct_id → anon_<raw.id>`, `user_id → undefined`, `$set.email/phone → null` |
+| `audits` | 93-100 | always appends `privacy.delete` with `metadata.distinctId` = the requested ID |
 
-The route layer supplies authorization, while privacy.ts owns the data mutation. store.ts serializes AppData through a temporary file and rename. The test deliberately stubs that boundary, so learners can reason about collection membership without claiming filesystem durability.
+Not touched: `events[].userProperties` (written by ingest at ingest.ts:237), `sessionsIndex[].distinctId` (ingest.ts:219), `cohortMembershipCache`, `featureFlagEvaluations`, `experimentAssignments`.
 
-Read the [delete route](../app/api/privacy/delete/route.ts): it requires a user and Admin project role before calling the service. Ingest prefers user_id when resolving a canonical person, which makes a raw payload with both identifier fields an important regression case. The accepted deletion predicate checks either field independently.
+## Why `ingest.ts` is part of this map
+
+Deletion has to undo what ingestion created, so read three spots in [lib/server/ingest.ts](../lib/server/ingest.ts):
+
+- `canonicalDistinctId` (49-51) prefers `user_id` over `distinct_id`. A raw payload can carry both fields, which is why the delete predicate checks each one independently (privacy.ts:47-49).
+- `resolvePerson` (68-111) follows an alias row to its canonical value and stores the processed event under `person.canonicalDistinctId` (ingest.ts:233). Processed events are therefore keyed by the canonical ID, not by whatever ID the client sent.
+- `handleIdentify` (113-158) merges two persons and pushes a `personAliases` row (151-157). If deletion left that row behind, a later `$identify` or event using the alias would resolve back through it.
+
+## Persistence
+
+[lib/server/store.ts](../lib/server/store.ts) keeps the whole `AppData` object in `.data/platform.json`. `mutateData` chains writers on a module-level promise (`lock`, line 9) and writes through a fixed `platform.json.tmp` followed by `rename` (60-64). The lock is per process only. `readData` (54-58) takes no lock at all, so `requireProjectRole` reads a snapshot that can be stale by the time `deletePersonData` runs.
+
+The runtime test replaces `store`, `ids` and `clock` with stubs, so no filesystem durability is exercised. See [04-TESTING-AND-DEBUGGING](04-TESTING-AND-DEBUGGING.md).
+
+Map question: name the store collections each branch mutates, and say which ingest function would re-link a deleted person if the alias filter at privacy.ts:87-91 were removed.

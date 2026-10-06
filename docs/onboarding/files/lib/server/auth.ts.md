@@ -63,6 +63,9 @@ That means the JWT is not the full source of truth by itself. The app still chec
 - Authentication happens in this file, but authorization does not. That is `lib/server/rbac.ts`.
 - `requireUser()` is intentionally tiny. The complexity lives in `getSessionUser()`.
 - Cookie handling is framework-aware because it uses `next/headers`.
+- The signing secret falls back to the literal `"dev-secret-change-me"` when `APP_SECRET` is unset (line 12), and cookies are set with `secure: false` (lines 105, 116). Both settings are unsafe outside local development.
+- The uniqueness check in `createUser` (lines 40-44) reads outside `mutateData` and writes later (lines 54-56), with an awaited bcrypt `hash` in between. Two concurrent registrations for the same email can both succeed. `astraupskill/05-PRACTICE.md` exercise 6 reproduces this with no install.
+- `createUser` and `verifyPassword` return the full `User`, including `passwordHash`. The register and login routes pass it straight into the JSON response.
 
 ## Code Review Lens
 

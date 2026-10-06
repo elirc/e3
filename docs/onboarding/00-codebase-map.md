@@ -55,9 +55,10 @@ These files provide shared contracts and low-level mechanics.
 
 ### 5. Verification
 
-- `tests/platform.test.ts`
+- `tests/platform.test.ts`: Vitest (`npm test`, needs an install). Covers event validation, funnel ordering, retention windows, flag evaluation, and identity merge.
+- `tests/runtime-privacy-alias-delete.test.mjs` with `tests/helpers/load-typescript.mjs`: plain `node --experimental-vm-modules --test`, no install. Runs the real `lib/server/privacy.ts` against stubbed store, clock and ID modules.
 
-The tests encode some of the most important invariants: event validation, funnel ordering, retention windows, flag evaluation, and identity merge behavior.
+No route handler is tested by either suite.
 
 ## Major runtime boundaries
 
@@ -154,7 +155,7 @@ Owns behavior-level tests. This directory shows which invariants the current cod
 1. A browser submits data to `POST /api/auth/register`.
 2. The route validates the payload with `zod`.
 3. `lib/server/auth.ts` creates the user.
-4. `lib/server/bootstrap.ts` creates the organization, project, API tokens, dashboard shell, and retention policy.
+4. `lib/server/bootstrap.ts` creates the organization, project, API tokens, dashboard shell, and retention policy. The scoped API tokens and the retention policy are stored but never enforced: no route calls `getScopedProjectFromToken`, and nothing reads the policy.
 5. `lib/server/auth.ts` creates a session and sets a signed cookie.
 6. The dashboard later reads the session user and project context.
 
@@ -180,10 +181,12 @@ This is one of the best flows for learning architectural boundaries because it c
 
 ### Example flow: privacy deletion
 
-1. The user triggers a delete/anonymize action from project settings.
-2. The route requires an authenticated admin-level user.
-3. `lib/server/privacy.ts` rewrites processed events, raw events, and person records.
-4. The app records an audit entry.
+1. The user triggers a delete action from `components/settings-panel.tsx` (the `fetch` at line 34).
+2. `app/api/privacy/delete/route.ts` requires a signed-in user and the `Admin` project role.
+3. `lib/server/privacy.ts` builds one identifier set (the person's identifiers, its canonical ID, and matching alias rows). It then rewrites processed events, raw payloads and the person record, and removes the matching `personAliases` rows.
+4. The app records an audit entry, even when nothing matched.
+
+`userProperties` on events and `sessionsIndex` are not scrubbed. The `astraupskill/` course is built around this flow.
 
 This flow matters because it mutates multiple representations of identity at once.
 
@@ -229,10 +232,11 @@ Junior takeaway: not every read immediately reflects the latest write.
 
 Observed from code:
 
-- API routes and ingestion parsing use `zod`.
+- Fourteen API routes call `schema.parse(...)` with `zod`, and ingestion uses `safeParse` (`lib/server/ingest.ts:36-46`).
+- The privacy and exports routes coerce body fields with `String(...)` and use no schema.
 - Core services assume a more trusted input shape once validation passes.
 
-Junior takeaway: validate early, then keep domain code cleaner.
+Junior takeaway: validate early, then keep domain code cleaner. Also check what a validation failure *returns*. `schema.parse` throws a `ZodError`, which is not an `ApiError`, so `fail()` in `lib/server/http.ts` turns bad client input into a 500 `internal_error` rather than a 400.
 
 ## Where a junior dev should be careful
 
@@ -248,4 +252,5 @@ Junior takeaway: validate early, then keep domain code cleaner.
 - `lib/server/store.ts` is simple but important. It is a single-process lock, so it teaches useful discipline but would not be enough for a multi-instance production system.
 - `lib/server/analytics.ts` looks straightforward, but time-based logic is where subtle correctness bugs hide.
 - The route layer uses several `throw new Error(...)` paths in addition to typed `ApiError`s. That is fine for a small app, but it creates a review habit: check whether failure modes return the right status and message.
+- Dashboard pages authenticate with `getSessionUser` but never call `requireProjectRole`. The settings page renders every API token value to any organization member.
 - The dashboard currently picks the first project in context. That is simple, but it suggests future complexity around multi-project UX.

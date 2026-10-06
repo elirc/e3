@@ -1,88 +1,36 @@
 # `lib/server/privacy.ts`
 
-## What This File Is For
+## What this file is for
 
-This file implements privacy-related export and delete/anonymize behavior. It is a security- and compliance-sensitive domain service.
+This file holds the two data-subject operations: export (lines 5-12) and delete/anonymize (lines 14-102). It performs no permission check of its own. Both callers, `app/api/privacy/export/route.ts` and `app/api/privacy/delete/route.ts`, first run `requireUser()` and `requireProjectRole(..., "Admin")`.
 
-## Why This File Matters
+## Key exports
 
-Privacy code teaches a mature engineering lesson: deleting user data is rarely a single-row operation.
+- `exportPersonData(projectId, distinctId)` finds the person whose `identifiers` include the ID, plus the processed events whose `distinctId` **equals** the ID.
+- `deletePersonData(projectId, distinctId, actorUserId?)` resolves every identifier of the person, anonymizes events, raw payloads and the person, removes alias rows, and appends a `privacy.delete` audit row. All of this happens inside one `mutateData` call.
 
-This file forces you to think about:
+## How `deletePersonData` works
 
-- multiple representations of identity
-- raw versus processed data
-- auditability
-- safe anonymization instead of blind deletion
+1. **Resolve** (16-19). Find the project person whose `identifiers` include the requested ID. The erase set is that person's `identifiers` plus `canonicalDistinctId`, or just `[distinctId]` when no person matches.
+2. **Expand** (20-27). Add every same-project alias row whose `alias` is already in the set or whose `canonicalDistinctId` equals the person's canonical value. This is a single pass, and it never adds `alias.canonicalDistinctId` itself.
+3. **Processed events** (29-43). Matching rows get `distinctId: anon_<event.id>`, and `properties.email`/`properties.phone` become `undefined`.
+4. **Raw events** (45-67). `payload.distinct_id` and `payload.user_id` are tested **independently** against the set. A match gets `distinct_id: anon_<raw.id>`, `user_id: undefined`, and `$set.email`/`$set.phone` set to `null`.
+5. **Person** (69-85). The person is anonymized to `anon_<person.id>` and marked `optedOut: true`.
+6. **Aliases** (87-91). Matching same-project alias rows are removed, so `resolvePerson` in `ingest.ts` can no longer map them back.
+7. **Audit** (93-100). One row is always appended, even when nothing matched. `metadata.distinctId` keeps the requested ID on purpose.
 
-## Key Exports / Main Units
+Steps 1, 2, 4 and 6 were added by the repair recorded in `astraupskill/` (see `astraupskill/03-WORKED-CHANGE.md` and the snapshot `astraupskill/snapshots/lib-server-privacy.ts.before`).
 
-- `exportPersonData(projectId, distinctId)`: returns the person and matching processed events.
-- `deletePersonData(projectId, distinctId, actorUserId?)`: anonymizes or redacts data across multiple collections and records an audit event.
+## Things a junior dev should notice
 
-## How It Works
+- **Export and delete disagree.** Export matches events by exact `distinctId` (line 10). Ingest stores processed events under the canonical ID (`ingest.ts:233`), so exporting by an alias returns the person with zero events. `astraupskill/05-PRACTICE.md` exercise 3 demonstrates this.
+- **Scrubbing is a fixed key list.** Only `email` and `phone` are cleared. `events[].userProperties` (a copy of `$set`, `ingest.ts:237`) and `sessionsIndex[].distinctId` (`ingest.ts:219`) are left as they were. The project `redactionBlocklist` created in `bootstrap.ts` is never read.
+- **`optedOut` is never read** anywhere in the codebase. New events for the same real user simply create a new person.
+- **Where it's tested.** `tests/runtime-privacy-alias-delete.test.mjs` runs this file for real through a VM loader, with no install needed. `tests/platform.test.ts` does not cover privacy at all.
 
-`exportPersonData()` is straightforward:
+## Review lens
 
-- find the person by project and identifier
-- collect matching processed events
-
-`deletePersonData()` is more important:
-
-- rewrite matching processed events to anonymized `distinctId`s
-- redact sensitive fields in event properties
-- rewrite matching raw events and `$set` payloads
-- rewrite matching person records to anonymized identifiers and mark them `optedOut`
-- append an audit entry
-
-The key idea is that the function updates every major place where identity appears.
-
-## How It Connects To Other Files
-
-- Privacy API routes call this file.
-- `lib/server/store.ts` provides the mutation boundary.
-- `lib/types.ts` defines the records being rewritten.
-- Project settings UI eventually triggers these routes.
-
-## Important Design Choices
-
-- The implementation anonymizes in place rather than hard-deleting everything.
-- Raw events and processed events are both updated, which preserves consistency across write-side and read-side data.
-- An audit record is always added, which is good operational hygiene.
-
-## Things A Junior Dev Should Notice
-
-- This function is very easy to under-update. Missing one collection means privacy behavior becomes inconsistent.
-- The function treats email and phone specially, but it does not generically scrub every arbitrary property key.
-- `exportPersonData()` returns processed events keyed by `distinctId`, while delete logic also considers raw payload identifiers. That difference matters.
-
-## Code Review Lens
-
-- Does the change update every identity-bearing collection that should be affected?
-- Are audit trails preserved?
-- Is the new redaction logic too narrow or too broad?
-- Could the change accidentally break future joins between person and events?
-
-## Common Change Scenarios
-
-- Expanding redaction to more keys: inspect retention policy behavior and all places sensitive fields can appear.
-- Switching from anonymization to hard delete: inspect analytics correctness, audit needs, and downstream references.
-- Adding group-level privacy operations: inspect how group identifiers are stored during ingest.
-
-## Suggested Exercises
-
-- List all collections touched by `deletePersonData()`.
-- Identify one privacy-related edge case not currently covered by tests.
-- Explain why updating only `persons` would be insufficient.
-
-## Observed Facts vs Inference
-
-### Observed from code
-
-- The file rewrites processed events, raw events, and person records.
-- It marks people as `optedOut` and records an audit entry.
-
-### Inference / likely intent
-
-- The implementation is prioritizing consistent anonymization over aggressive deletion.
-- The current redaction model is intentionally narrow and would likely need expansion in a production system.
+- Does a change touch every collection that holds an identifier? Use the inventory in `astraupskill/01-CODEBASE-MAP.md`.
+- Does every predicate still check `projectId` first?
+- Would a new caller of `deletePersonData` run `requireProjectRole` before it, given that the service trusts its caller?
+- If export or delete changes, does the other one need the same change?

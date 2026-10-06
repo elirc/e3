@@ -1,20 +1,22 @@
 # Privacy verification
 
-The runtime command is node --experimental-vm-modules --test tests/runtime-privacy-alias-delete.test.mjs. It passes four tests against actual lib/server/privacy.ts, including mixed raw identifiers and cross-project preservation.
+## What was executed
 
-The helper loads TypeScript source through VM stripping and explicit store, clock, and ID contracts. Fixtures contain non-empty canonical, alias, unrelated, raw, and alias-map records.
+```bash
+node --experimental-vm-modules --test tests/runtime-privacy-alias-delete.test.mjs
+```
 
-No live Next route, filesystem store, database, concurrent mutation, or all-derived-table audit ran. The handoff reports numeric executedTests 4 and links the TAP evidence and snapshot.
+This command ran the four cases in [tests/runtime-privacy-alias-delete.test.mjs](../tests/runtime-privacy-alias-delete.test.mjs) against the real `lib/server/privacy.ts`, loaded through [tests/helpers/load-typescript.mjs](../tests/helpers/load-typescript.mjs) with stubbed store, clock and ID modules. The recorded run (2026-09-22) passed all four, with zero failed and zero skipped. The machine-readable record is [evidence/results.json](evidence/results.json). It contains the exact command, exit code 0, `executedTests: 4`, and the stated limits.
 
-Source links: [privacy](../lib/server/privacy.ts), [ingest](../lib/server/ingest.ts), [runtime test](../tests/runtime-privacy-alias-delete.test.mjs), [loader](../tests/helpers/load-typescript.mjs), and [snapshot](snapshots/lib-server-privacy.ts.before). 
+> **Status note (2026-10-06):** The captured TAP log that `results.json` names (`crud-b04-astra-runtime.log`) was never committed, so it is not in this repository. The JSON's `cwd` and `project` fields refer to the original staging workspace, not this repo. The command was re-run from a fresh clone with no `node_modules` on Node 22.16: **4 pass, 0 fail**. The six practice checks in [05-PRACTICE](05-PRACTICE.md) were also run the same way: **6 pass, 0 fail**. `npm test` (Vitest) was not run, because it needs an install.
 
-Verification prompt: distinguish the four executed tests from the unrun filesystem and database checks in the results JSON. 
+## What was not executed
 
-The captured TAP file is the executable record; the spec points to its JSON results. Reviewers can rerun the command from the staged root and compare the source snapshot before accepting the bounded change.
-The numeric result separates executed tests from proposed integration coverage and keeps privacy claims reviewable.
+- No Next route handler, so `requireUser`/`requireProjectRole` and the HTTP error mapping are untested here.
+- No real filesystem store. The stubbed `mutateData` mutates the fixture in place and skips the JSON round-trip.
+- No concurrent `mutateData` callers and no multi-process access to `.data/platform.json`.
+- No inventory of derived collections. `userProperties`, `sessionsIndex`, cohort caches, flag evaluations and experiment assignments are not scrubbed, and exercise 4 demonstrates two of these gaps.
 
-The accepted capture is crud-b04-astra-runtime. Four named cases pass with real privacy.ts and store/clock/id adapters. No legal compliance claim follows from these tests: event userProperties, other payload fields, sessions, derived tables and audit identity need separate review if the application later requires comprehensive erasure.
+No legal or compliance claim follows from these tests. The change makes the existing scrubber match every identifier of one person within one project. Comprehensive erasure would need its own inventory and tests.
 
-## Astra execution evidence
-
-The captured focused production-source suite executed 4 tests: all passed, zero failed and zero skipped. Read the [captured output](evidence/crud-b04-astra-runtime.log) and [exact command and limits](evidence/results.json). Earlier check records remain preserved in the workspace.
+To reproduce, run the command above from the repository root. Then compare `astraupskill/snapshots/lib-server-privacy.ts.before` with `lib/server/privacy.ts` to review the change that the tests protect.

@@ -186,7 +186,8 @@ After this stage, you should be able to explain:
 
 ### Read
 
-- `tests/platform.test.ts`
+- `tests/platform.test.ts` (Vitest, needs `npm install`)
+- `tests/runtime-privacy-alias-delete.test.mjs` and `tests/helpers/load-typescript.mjs` (runs with plain Node, no install)
 
 ### Why this comes last
 
